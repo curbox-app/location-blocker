@@ -17,9 +17,14 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.LocationBlocker">
-        <activity android:name=".CheckLocationActivity" android:exported="true" />
+        <!-- Compose redraws for these itself; recreating the screens would drop a running check or a half-filled editor. -->
+        <activity
+            android:name=".CheckLocationActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:exported="true" />
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.LocationBlocker"

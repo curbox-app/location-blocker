@@ -1,7 +1,11 @@
 package neth.iecal.curbox.clocationblocker
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -29,8 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import neth.iecal.curbox.clocationblocker.CurboxClient.State
 import neth.iecal.curbox.clocationblocker.ui.theme.LocationBlockerTheme
 
@@ -43,6 +50,12 @@ class MainActivity : ComponentActivity() {
     private var locationOn by mutableStateOf(false)
     private var askedLocation by mutableStateOf(false)
     private var places by mutableStateOf(emptyList<Place>())
+    private var installations by mutableStateOf(emptyList<Pair<String, String>>())
+    private val syncing = Mutex()
+    /** Quick Settings can flip location without pausing the app, so listen rather than wait for onResume. */
+    private val locationSwitch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { locationOn = reader.enabled() }
+    }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         askedLocation = true
         locationAllowed = reader.permitted()
@@ -52,7 +65,7 @@ class MainActivity : ComponentActivity() {
     private val approval = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         lifecycleScope.launch {
             client.refresh()
-            if (client.state == State.Ready) { message = "Connected to Curbox."; syncPlaces() }
+            if (client.state == State.Ready) message = "Connected to Curbox."
             else if (client.state == State.NeedsApproval) message = "Curbox wasn't approved. Tap Connect to try again."
         }
     }
@@ -62,14 +75,23 @@ class MainActivity : ComponentActivity() {
         store = PlaceStore(this); client = CurboxClient(this, lifecycleScope); reader = LocationReader(this)
         places = store.places()
         store.curboxPackage?.let(client::connect)
+        // Whenever Curbox becomes usable (at launch, after approval, after a reconnect), bring it up to date.
+        lifecycleScope.launch { snapshotFlow { client.state }.collect { if (it == State.Ready) syncPlaces() } }
         enableEdgeToEdge()
         setContent { LocationBlockerTheme { Home() } }
+    }
+    override fun onStart() {
+        super.onStart()
+        ContextCompat.registerReceiver(this, locationSwitch, IntentFilter(LocationManager.MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
     override fun onResume() {
         super.onResume()
         locationAllowed = reader.permitted(); locationOn = reader.enabled()
+        // Curbox may have been installed or removed while this app was in the background.
+        installations = client.installations()
         lifecycleScope.launch { client.refresh() }
     }
+    override fun onStop() { runCatching { unregisterReceiver(locationSwitch) }; super.onStop() }
     override fun onDestroy() { client.close(); super.onDestroy() }
 
     private fun connectCurbox(pkg: String) {
@@ -85,8 +107,13 @@ class MainActivity : ComponentActivity() {
         else permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
-    /** Places saved before Curbox was connected get added as soon as it is. */
-    private suspend fun syncPlaces() {
+    /**
+     * Adds places Curbox doesn't have yet (saved while it was disconnected, or whose earlier attempt
+     * failed) and clears out registrations for places that are gone.
+     */
+    private suspend fun syncPlaces() = syncing.withLock {
+        if (client.state != State.Ready) return@withLock
+        client.removeOrphans { store.places().map { it.id }.toSet() }
         val missing = places.filter { it.id !in client.registered }
         val failed = missing.count { client.register(it) != "OK" }
         if (failed > 0) message = "$failed ${if (failed == 1) "place" else "places"} couldn't be added to Curbox. Tap Add to Curbox to retry."
@@ -101,7 +128,6 @@ class MainActivity : ComponentActivity() {
         var choosing by remember { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
-        val installations = remember { client.installations() }
         val ready = client.state == State.Ready
         val setupDone = ready && locationAllowed && locationOn
 

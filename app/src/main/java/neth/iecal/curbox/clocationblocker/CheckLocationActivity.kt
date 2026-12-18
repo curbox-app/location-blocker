@@ -2,7 +2,9 @@ package neth.iecal.curbox.clocationblocker
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.clocationblocker.ui.theme.LocationBlockerTheme
@@ -26,12 +29,17 @@ class CheckLocationActivity : ComponentActivity() {
     private lateinit var place: Place
     private lateinit var requestId: String
     private lateinit var expectedCaller: String
+    private lateinit var reader: LocationReader
     private var state by mutableStateOf<CheckState?>(null)
-    private val busy get() = state is CheckState.Checking
+    private var checking: Job? = null
+    /** True while Android's permission dialog is up, so a recreated screen doesn't ask twice. */
+    private var asking = false
     private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (LocationReader(this).permitted()) checkLocation()
-        else state = CheckState.Done(Verdict(null, "Location Blocker needs precise location. Turn it on in the app's settings."))
+        asking = false
+        if (reader.permitted()) checkLocation()
+        else state = CheckState.Done(Verdict(null, NEEDS_PERMISSION, Fixable.Permission))
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setResult(RESULT_CANCELED)
@@ -44,7 +52,7 @@ class CheckLocationActivity : ComponentActivity() {
             callingPackage != caller || saved == null || challenge.isNullOrBlank() || challenge.length > 100) {
             finish(); return
         }
-        place = saved; requestId = challenge; expectedCaller = caller
+        place = saved; requestId = challenge; expectedCaller = caller; reader = LocationReader(this)
         enableEdgeToEdge()
         setContent { LocationBlockerTheme {
             Scaffold { padding ->
@@ -56,27 +64,64 @@ class CheckLocationActivity : ComponentActivity() {
                     Spacer(Modifier.height(32.dp))
                     CheckView(place, state ?: CheckState.Checking(null))
                     Spacer(Modifier.weight(1f))
-                    val passed = (state as? CheckState.Done)?.verdict?.problem == null
-                    if (state is CheckState.Done && !passed)
-                        Button(onClick = { begin() }, Modifier.fillMaxWidth().height(52.dp)) { Text("Try again") }
-                    if (state !is CheckState.Done || !passed)
+                    val verdict = (state as? CheckState.Done)?.verdict
+                    if (verdict != null && verdict.problem != null) when (verdict.fixable) {
+                        Fixable.Permission -> Button(onClick = ::allowLocation, Modifier.fillMaxWidth().height(52.dp)) { Text("Allow location") }
+                        Fixable.LocationOff -> Button(onClick = { open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+                            Modifier.fillMaxWidth().height(52.dp)) { Text("Turn on location") }
+                        null -> Button(onClick = ::begin, Modifier.fillMaxWidth().height(52.dp)) { Text("Try again") }
+                    }
+                    if (verdict?.problem != null || verdict == null)
                         TextButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Keep apps blocked") }
                 }
             }
         } }
-        if (savedInstanceState == null) begin()
+        // Also runs after the screen is recreated: the check that was running died with the old one.
+        asking = savedInstanceState?.getBoolean(ASKING) == true
+        if (!asking) begin()
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(ASKING, asking)
+    }
+
+    /** Coming back from settings with the problem fixed starts the check again on its own. */
+    override fun onResume() {
+        super.onResume()
+        if (!::reader.isInitialized) return
+        val fixable = (state as? CheckState.Done)?.verdict?.fixable ?: return
+        if ((fixable == Fixable.Permission && reader.permitted()) || (fixable == Fixable.LocationOff && reader.enabled())) begin()
+    }
+
     private fun begin() {
-        if (busy) return
-        if (LocationReader(this).permitted()) checkLocation()
-        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        if (checking?.isActive == true || asking) return
+        if (reader.permitted()) checkLocation() else askPermission()
     }
+
+    private fun askPermission() {
+        asking = true
+        permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    /** Asks again while Android still shows its dialog; once it won't, the app's settings page is the only way. */
+    private fun allowLocation() {
+        if (shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) askPermission()
+        else open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
+    private fun open(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure {
+            state = CheckState.Done(Verdict(null, "Couldn't open settings. Open them yourself, then tap Try again."))
+        }
+    }
+
     private fun checkLocation() {
-        if (busy) return
+        if (checking?.isActive == true) return
         state = CheckState.Checking(null)
-        lifecycleScope.launch {
+        checking = lifecycleScope.launch {
             try {
-                val verdict = verifyLocation(LocationReader(this@CheckLocationActivity), place) { state = CheckState.Checking(it) }
+                val verdict = verifyLocation(reader, place) { state = CheckState.Checking(it) }
                 // Re-read local authoritative state immediately before approving this attempt.
                 val store = PlaceStore(this@CheckLocationActivity)
                 val stillValid = store.curboxPackage == expectedCaller && store.places().any { it == place } && place.inHoursNow()
@@ -90,4 +135,6 @@ class CheckLocationActivity : ComponentActivity() {
             } catch (_: Exception) { state = CheckState.Done(Verdict(null, "Couldn't check your location. Apps stay blocked.")) }
         }
     }
+
+    private companion object { const val ASKING = "asking" }
 }

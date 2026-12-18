@@ -73,7 +73,8 @@ fun CheckView(place: Place, state: CheckState) {
             when {
                 verdict == null -> {
                     Text("Finding you…", style = MaterialTheme.typography.titleMedium)
-                    Text(reading?.let { "Precision so far ±${meters(it.accuracy)}" } ?: "This can take a few seconds indoors",
+                    Text(reading?.let { if (it.accuracy > place.accuracy) "Precision ±${meters(it.accuracy)}, needs ±${place.accuracy} m" else "Precision ±${meters(it.accuracy)}" }
+                        ?: "This can take a few seconds indoors",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LinearProgressIndicator(Modifier.width(120.dp).padding(top = 6.dp))
                 }

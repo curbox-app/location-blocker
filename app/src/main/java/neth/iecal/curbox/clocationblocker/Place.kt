@@ -43,16 +43,17 @@ class PlaceStore(context: Context) {
     var curboxPackage: String?
         get() = prefs.getString("curbox", null)
         set(value) { prefs.edit().putString("curbox", value).commit() }
-    fun places(): List<Place> = try {
-        val array = JSONArray(prefs.getString("places", "[]"))
-        (0 until array.length()).map { i -> array.getJSONObject(i).let { j ->
+    /** An entry that can't be read is skipped on its own, so one bad entry can't make the next save wipe the rest. */
+    fun places(): List<Place> {
+        val array = runCatching { JSONArray(prefs.getString("places", "[]")) }.getOrNull() ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i -> runCatching { array.getJSONObject(i).let { j ->
             Place(j.getString("id"), j.getString("name"), j.getDouble("lat"), j.getDouble("lon"),
                 j.getInt("radius"), j.getInt("accuracy"), j.getBoolean("rejectMock"),
                 j.getBoolean("timed"), j.getInt("start"), j.getInt("end"),
                 j.getString("days").split(",").filter { it.isNotEmpty() }.map { it.toInt() }.toSet(),
                 j.optBoolean("inverse", false))
-        } }
-    } catch (_: Exception) { emptyList() }
+        } }.getOrNull() }
+    }
     fun save(places: List<Place>): Boolean = prefs.edit().putString("places", JSONArray().apply {
         places.forEach { p -> put(JSONObject().apply {
             put("id", p.id); put("name", p.name); put("lat", p.latitude); put("lon", p.longitude)
@@ -65,6 +66,25 @@ class PlaceStore(context: Context) {
 
 object LocationPolicy {
     const val MAX_AGE_MS = 30_000L
+    /** The longest a check listens before judging the best fix it got. */
+    const val CHECK_TIMEOUT_MS = 20_000L
+    /** How long a check listens before a clear "you're not there" may end it early. */
+    const val SETTLE_MS = 5_000L
+
+    /**
+     * True when a fix that's precise enough to count has its whole uncertainty on the wrong side of
+     * the edge. More waiting won't change the answer, so the check can say so straight away.
+     */
+    fun clearlyWrongSide(place: Place, distance: Float, accuracy: Float): Boolean =
+        distance.isFinite() && accuracy.isFinite() && accuracy > 0 && accuracy <= place.accuracy &&
+            if (place.inverse) distance + accuracy < place.radius else distance - accuracy > place.radius
+
+    /**
+     * When to stop sampling a new place's center: five precise fixes (a few seconds outdoors), or
+     * anything usable after 10 s (indoors rarely gets better than ±15 m), or 20 s regardless.
+     */
+    fun centerSettled(elapsedMs: Long, accuracies: List<Float>): Boolean =
+        accuracies.count { it <= 15f } >= 5 || (elapsedMs >= 10_000 && accuracies.any { it <= 100f }) || elapsedMs >= 20_000
 
     /**
      * Half of the reported uncertainty must still fit inside the area (or, for an inverse place,
@@ -90,6 +110,7 @@ object LocationPolicy {
 }
 
 fun meters(value: Float): String = when {
+    !value.isFinite() -> "unknown distance"
     value >= 10_000 -> "${(value / 1000).roundToInt()} km"
     value >= 1000 -> "%.1f km".format(java.util.Locale.US, value / 1000)
     value >= 100 -> "${(value / 10).roundToInt() * 10} m"

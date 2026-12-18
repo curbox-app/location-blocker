@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,11 +23,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -45,6 +49,7 @@ fun PlaceEditor(onDismiss: () -> Unit, onSave: (Place) -> Unit) {
     var center by remember { mutableStateOf<Location?>(null) }
     var locating by remember { mutableStateOf<Job?>(null) }
     var live by remember { mutableStateOf<Location?>(null) }
+    var readings by remember { mutableIntStateOf(0) }
     var stopEarly by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf(false) }
     var coordinates by remember { mutableStateOf("") }
@@ -62,10 +67,10 @@ fun PlaceEditor(onDismiss: () -> Unit, onSave: (Place) -> Unit) {
     val accuracy = (precision ?: defaultAccuracy(radius)).coerceAtMost(radius - 10)
 
     fun locate() {
-        error = null; live = null; center = null; stopEarly = false
+        error = null; live = null; readings = 0; center = null; stopEarly = false
         locating = scope.launch {
             try {
-                val fix = reader.center(onBest = { live = it }, stop = { stopEarly })
+                val fix = reader.center(onProgress = { best, count -> live = best; readings = count }, stop = { stopEarly })
                 when {
                     fix == null -> error = if (!reader.enabled()) "Your phone's location is off. Turn it on and try again."
                         else "Couldn't find your location. Move near a window or step outside, or type the coordinates."
@@ -80,6 +85,14 @@ fun PlaceEditor(onDismiss: () -> Unit, onSave: (Place) -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // The dialog is its own window, whose status bar icons default to white: invisible on a light screen.
+        val view = LocalView.current
+        val dark = isSystemInDarkTheme()
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+            }
+        }
         Scaffold(
             topBar = {
                 TopAppBar(title = { Text("New place") }, navigationIcon = {
@@ -147,7 +160,7 @@ fun PlaceEditor(onDismiss: () -> Unit, onSave: (Place) -> Unit) {
                                 }
                                 locating != null -> {
                                     Text("Finding your spot…", style = MaterialTheme.typography.titleSmall)
-                                    Text(live?.let { "Precision ±${it.accuracy.roundToInt()} m. Stay still for a few seconds." }
+                                    Text(live?.let { "Precision ±${it.accuracy.roundToInt()} m from $readings ${if (readings == 1) "reading" else "readings"}. Stay still for a few seconds." }
                                         ?: "Waiting for your phone's location.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
                                     if (live != null) TextButton(onClick = { stopEarly = true }, contentPadding = PaddingValues(0.dp)) { Text("Use this now") }
@@ -163,6 +176,9 @@ fun PlaceEditor(onDismiss: () -> Unit, onSave: (Place) -> Unit) {
                                         }
                                         TextButton(onClick = { locate() }) { Text("Redo") }
                                     }
+                                    // A spot that's off by half the area makes checks fail even standing in the middle.
+                                    if (fix.accuracy > radius / 2f) Text("That's rough for an area this size, so checks may fail. Redo it near a window or outside, or choose a bigger size.",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                 }
                                 else -> {
                                     Text("Stand in the middle of the place and tap below.", style = MaterialTheme.typography.bodyMedium)

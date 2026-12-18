@@ -53,6 +53,32 @@ class LocationPolicyTest {
         assertFalse(scheduled.inHours(3, 600))
         assertTrue(scheduled.copy(startMinute = 0, endMinute = 0).inHours(2, 1439))
     }
+    @Test fun checkEndsEarlyOnlyWhenPreciseFixIsClearlyOnTheWrongSide() {
+        // Accuracy within the required ±100 m and the whole uncertainty past the 200 m edge.
+        assertTrue(LocationPolicy.clearlyWrongSide(place, 261f, 60f))
+        assertFalse(LocationPolicy.clearlyWrongSide(place, 259f, 60f))
+        assertFalse(LocationPolicy.clearlyWrongSide(place, 5000f, 101f))
+        assertFalse(LocationPolicy.clearlyWrongSide(place, 0f, 10f))
+        assertFalse(LocationPolicy.clearlyWrongSide(place, Float.NaN, 10f))
+        assertFalse(LocationPolicy.clearlyWrongSide(place, 5000f, Float.NaN))
+        val away = place.copy(inverse = true)
+        assertTrue(LocationPolicy.clearlyWrongSide(away, 139f, 60f))
+        assertFalse(LocationPolicy.clearlyWrongSide(away, 141f, 60f))
+        assertFalse(LocationPolicy.clearlyWrongSide(away, 5000f, 10f))
+    }
+    @Test fun centerStopsOncePreciseOrUsable() {
+        assertTrue(LocationPolicy.centerSettled(3_000, listOf(5f, 8f, 12f, 14f, 15f)))
+        assertFalse(LocationPolicy.centerSettled(3_000, listOf(5f, 8f, 12f, 14f, 16f)))
+        assertFalse(LocationPolicy.centerSettled(9_999, listOf(30f)))
+        assertTrue(LocationPolicy.centerSettled(10_000, listOf(30f)))
+        assertFalse(LocationPolicy.centerSettled(15_000, listOf(150f)))
+        assertTrue(LocationPolicy.centerSettled(20_000, emptyList()))
+    }
+    @Test fun metersNeverThrows() {
+        assertEquals("unknown distance", meters(Float.NaN))
+        assertEquals("1.5 km", meters(1500f))
+        assertEquals("40 m", meters(40f))
+    }
     @Test fun coordinatesParseLikeMapAppsCopyThem() {
         assertEquals(12.9716 to 77.5946, parseCoordinates("12.9716, 77.5946"))
         assertEquals(-33.8 to 151.2, parseCoordinates(" (-33.8,151.2) "))
